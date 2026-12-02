@@ -391,9 +391,14 @@ static const int g_ladder_backoff_ms[] = { 250, 500, 1000, 2000, 4000 };
 #define PROMPT_FOR_OVERWRITE  2
 #define PROMPT_FOR_DELETE     3
 #define PROMPT_FOR_ADD_TO     4
+#define PROMPT_FOR_FAV_REMOVE 5
 
 /* Appended to a save report when the directory fsync was unconfirmed. */
 #define UNSYNCED_NOTE ", but not confirmed on disk"
+
+/* The favourites are this saved playlist (v2.2.0 D1). Compared byte-exact
+   everywhere except the two reload hooks. */
+#define FAV_PLAYLIST "favorites"
 
 /*
  * DeviceState: T1's own view of the device, distinct from EngineState.
@@ -624,6 +629,12 @@ typedef struct {
      be read; the exit save then leaves that file alone (design P22, V4). */
   int  queue_restore_failed;
 
+  /* Favourites (v2.2.0 D4): the set as last read from disk. A toggle never
+     writes from it; it reads the file again first (D7). */
+  PlaylistSet fav;
+  int         fav_load_failed;   /* last read failed other than ENOENT */
+  int         fav_err;           /* its errno, for the refusal line */
+
   /* The library index. Opened at startup step 3 and closed at teardown
      step 7, so it outlives every other subsystem that might query it. */
   Db * db;
@@ -654,6 +665,7 @@ static void player_on_notify(void * user, int notification_type);
 static void player_source_select(Player * p, size_t idx);
 static void player_sources_refresh(Player * p);
 static void player_playlist_add_begin(Player * p);
+static void player_fav_toggle(Player * p);
 static void player_prompt_cycle(Player * p);
 static void player_prompt_accepted(Player * p);
 static void player_view_settings_build(Player * p);
@@ -988,6 +1000,12 @@ action_dispatch(Action a, int32_t arg)
       break;
   }
 
+  if (a == ACT_FAVORITE_TOGGLE) {
+    player_fav_toggle(p);
+    tui_mark_dirty();
+    return;
+  }
+
   /* Every view where `a` enqueues, plus the prompt's Tab (design III.5). */
   if (a == ACT_PLAYLIST_ADD) {
     player_playlist_add_begin(p);
@@ -1303,17 +1321,18 @@ library_header_tracks(Player * p, DbTrackRow ** out, size_t * n)
  * listed tracks, a container's expansion, or the one track. Takes the
  * Player and out-params for rows the caller frees with db_track_rows_free
  * (id and path set; an unresolved row keeps a NULL path), the selection's
- * display name (borrowed until the next browser call) and whether the
- * selection was a container (NULL allowed); returns 0, or -1 having
- * reported exactly what `a` reports for the same selection (nothing
- * selected, All, holds no tracks, could not queue).
+ * display name (borrowed until the next browser call), whether the
+ * selection was a container (NULL allowed) and the verb its own lines use
+ * ("queue" for `a` and `t`, "favorite" for `l`); returns 0, or -1 having
+ * reported what `a` reports for the same selection (nothing selected, All,
+ * holds no tracks, could not <verb>).
  *
  * A container is expanded by the source (browser_library_expand), never
  * by parsing its key here: the encoding has exactly one owner.
  */
 static int
 player_selection_tracks(Player * p, DbTrackRow ** out, size_t * n,
-                        const char ** label, int * container)
+                        const char ** label, int * container, const char * verb)
 {
   Browser *          b    = player_focus_browser(p);
   const BrowserRow * sel  = NULL;
@@ -1322,7 +1341,7 @@ player_selection_tracks(Player * p, DbTrackRow ** out, size_t * n,
   int                lib  = (ui_view() == VIEW_LIBRARY);
 
   if (b == NULL || p->q == NULL) {
-    player_report(p, "nothing to queue");
+    player_report(p, "nothing to %s", verb);
     return -1;
   }
   sel = browser_selection(b);
@@ -1332,13 +1351,13 @@ player_selection_tracks(Player * p, DbTrackRow ** out, size_t * n,
   }
   if (lib && ui_focus() == ROLE_FACET && browser_cursor(b) == 0) {
     /* All is not a container (design III.6). */
-    player_report(p, "nothing to queue in %s", sel->name);
+    player_report(p, "nothing to %s in %s", verb, sel->name);
     return -1;
   }
 
   if (lib && ui_focus() == ROLE_MAIN && sel->is_dir) {
     if (library_header_tracks(p, &rows, &cnt) != 0) {
-      player_report(p, "out of memory, %s not queued", sel->name);
+      player_report(p, "out of memory, %s skipped", sel->name);
       return -1;
     }
     if (cnt == 0) {
@@ -1369,7 +1388,7 @@ player_selection_tracks(Player * p, DbTrackRow ** out, size_t * n,
     rows = calloc(1, sizeof *rows);
     if (rows == NULL || player_row_target(p, sel, &path, &id) != 0) {
       free(rows);
-      player_report(p, "could not queue %s", sel->name);
+      player_report(p, "could not %s %s", verb, sel->name);
       return -1;
     }
     rows[0].path = path;
@@ -1406,7 +1425,7 @@ player_enqueue_selection(Player * p)
   const char * label     = NULL;
   int          container = 0;
 
-  if (player_selection_tracks(p, &rows, &n, &label, &container) != 0) {
+  if (player_selection_tracks(p, &rows, &n, &label, &container, "queue") != 0) {
     return;
   }
   if (container) {
@@ -2938,6 +2957,60 @@ player_settings_rebuild(Player * p)
 } /* player_settings_rebuild */
 
 /*
+ * player_fav_reload: read favorites.m3u8 into p->fav (v2.2.0 D5). Takes the
+ * Player and a buffer for the one failure line ("" on success). Absence of
+ * the directory or the file is an empty set; any other failure keeps the
+ * old set, sets fav_load_failed and fav_err, and returns -errno.
+ */
+static int
+player_fav_reload(Player * p, char * msg, size_t msgsz)
+{
+  int dfd = playlist_dir_open(p->cfg.playlist_dir, 0);
+  int rc;
+
+  msg[0] = '\0';
+  if (dfd == -ENOENT) {
+    playlist_set_free(&p->fav);
+    p->fav_load_failed = 0;
+    tui_mark_dirty();
+    return 0;
+  }
+  if (dfd < 0) {
+    rc = dfd;   /* EACCES, ENOTDIR, EINVAL: never "no favourites" (F9) */
+  } else {
+    rc = playlist_set_load(dfd, p->cfg.playlist_dir, FAV_PLAYLIST, &p->fav);
+    close(dfd);
+  }
+  if (rc < 0) {
+    p->fav_load_failed = 1;
+    p->fav_err         = -rc;
+    snprintf(msg, msgsz, "could not read favorites: %s", strerror(-rc));
+    return rc;
+  }
+  p->fav_load_failed = 0;
+  tui_mark_dirty();
+  return 0;
+} /* player_fav_reload */
+
+/*
+ * player_fav_sync: the reload hook of a write or delete of playlist `name`
+ * (D8). Takes the Player and the stem; reloads silently when it names the
+ * favourites. The test is case-insensitive because a case-insensitive
+ * playlist directory makes `Favorites` the same file; the reload only
+ * reads, so a false trigger costs one read. Pin, toggle and every write
+ * stay byte-exact.
+ */
+static void
+player_fav_sync(Player * p, const char * name)
+{
+  if (strcasecmp(name, FAV_PLAYLIST) == 0) {
+    char scratch[96];
+
+    (void) player_fav_reload(p, scratch, sizeof scratch);   /* F8: failure surfaces at the next l */
+  }
+} /* player_fav_sync */
+
+/*
  * player_playlist_store: write `paths` as the saved playlist `name`
  * (design II.5, P27). Takes the Player, the stem, the path array and its
  * count, and an out-param for the number of lines written. CONSUMES
@@ -2986,6 +3059,7 @@ player_playlist_store(Player * p, const char * name, char ** paths, size_t n,
     if (!dir_existed) {
       player_settings_rebuild(p);
     }
+    player_fav_sync(p, name);
   }
   return rc;
 } /* player_playlist_store */
@@ -3624,7 +3698,7 @@ player_playlist_add_begin(Player * p)
     size_t       n         = 0;
     const char * label     = NULL;
 
-    if (player_selection_tracks(p, &rows, &n, &label, NULL) != 0) {
+    if (player_selection_tracks(p, &rows, &n, &label, NULL, "queue") != 0) {
       return;
     }
     p->add_paths = calloc(n, sizeof *p->add_paths);
@@ -3828,6 +3902,312 @@ player_prompt_cycle(Player * p)
 } /* player_prompt_cycle */
 
 /*
+ * player_fav_targets_free: free a target array built by player_fav_targets.
+ * Takes the array and its count; NULL-safe, returns nothing.
+ */
+static void
+player_fav_targets_free(char ** t, size_t n)
+{
+  for (size_t i = 0; t != NULL && i < n; i++) {
+    free(t[i]);
+  }
+  free(t);
+} /* player_fav_targets_free */
+
+/*
+ * player_fav_target_add: append the normalised copy of `path` to t[*n].
+ * Takes the array (sized by the caller), its count and the path; returns 0,
+ * or -1 when the path is not absolute or allocation failed.
+ */
+static int
+player_fav_target_add(char ** t, size_t * n, const char * path)
+{
+  char * norm = playlist_path_normalize(path);
+
+  if (norm == NULL) {
+    return -1;
+  }
+  t[(*n)++] = norm;
+  return 0;
+} /* player_fav_target_add */
+
+/*
+ * player_fav_targets: the paths `l` acts on (v2.2.0 D9-D11). Takes the
+ * Player and out-params for an owned calloc'd array of owned normalised
+ * strings, its count and whether the selection was a container; returns 0,
+ * or -1 having reported why (nothing is left allocated).
+ */
+static int
+player_fav_targets(Player * p, char *** out, size_t * n, int * container)
+{
+  char ** t   = NULL;
+  size_t  nt  = 0;
+  size_t  cap = 1;
+  int     cont = 0;
+
+  if (ui_view() == VIEW_LIBRARY || ui_view() == VIEW_DIRECTORIES) {
+    DbTrackRow * rows  = NULL;
+    size_t       cnt   = 0;
+    const char * label = NULL;
+    int          oom   = 0;
+
+    if (player_selection_tracks(p, &rows, &cnt, &label, &cont, "favorite") != 0) {
+      return -1;
+    }
+    t = calloc(cnt, sizeof *t);
+    for (size_t i = 0; t != NULL && i < cnt; i++) {
+      if (rows[i].path != NULL && player_fav_target_add(t, &nt, rows[i].path) != 0) {
+        oom = 1;
+        break;
+      }
+    }
+    if (t == NULL || oom) {
+      db_track_rows_free(rows, cnt);
+      player_fav_targets_free(t, nt);
+      player_report(p, "out of memory, favorites not changed");
+      return -1;
+    }
+    if (nt == 0) {
+      db_track_rows_free(rows, cnt);
+      free(t);
+      player_report(p, "could not favorite %s", label);
+      return -1;
+    }
+    db_track_rows_free(rows, cnt);
+  } else if (ui_view() == VIEW_PLAYLISTS && ui_focus() == ROLE_QUEUE) {
+    const Queue *      shown = player_shown_queue(p);
+    const QueueEntry * e     = (shown != NULL) ? queue_at(shown, queueview_cursor()) : NULL;
+
+    if (e == NULL) {
+      if (p->src_cursor == 0) {
+        player_report(p, "queue is empty");   /* as `t` */
+      }
+      return -1;   /* an empty saved playlist: no wording (G8) */
+    }
+    t = calloc(cap, sizeof *t);
+    if (t == NULL || player_fav_target_add(t, &nt, e->path) != 0) {
+      player_fav_targets_free(t, nt);
+      player_report(p, "out of memory, favorites not changed");
+      return -1;
+    }
+  } else if (ui_view() == VIEW_PLAYLISTS && ui_focus() == ROLE_SOURCES) {
+    size_t       total = (p->pl_view != NULL) ? queue_count(p->pl_view) : 0;
+    const char * name  = player_pl_name(p);
+
+    if (p->src_cursor == 0) {
+      player_report(p, "select a track to favorite");
+      return -1;
+    }
+    if (name != NULL && strcmp(name, FAV_PLAYLIST) == 0) {
+      player_report(p, "use d to remove from favorites");
+      return -1;
+    }
+    cont = 1;
+    t    = calloc((total > 0) ? total : 1, sizeof *t);
+    for (size_t i = 0; t != NULL && i < total; i++) {
+      const QueueEntry * e = queue_at(p->pl_view, i);
+
+      if (player_playable(e->path) && player_fav_target_add(t, &nt, e->path) != 0) {
+        player_fav_targets_free(t, nt);
+        t = NULL;
+      }
+    }
+    if (t == NULL) {
+      player_report(p, "out of memory, favorites not changed");
+      return -1;
+    }
+    if (nt == 0) {
+      free(t);
+      player_report(p, "no playable tracks in playlist: %s", name);
+      return -1;
+    }
+  } else if (ui_view() == VIEW_NOW_PLAYING || ui_view() == VIEW_SETTINGS) {
+    if (p->now_path[0] == '\0') {
+      player_report(p, "nothing playing");
+      return -1;
+    }
+    t = calloc(cap, sizeof *t);
+    if (t == NULL || player_fav_target_add(t, &nt, p->now_path) != 0) {
+      player_fav_targets_free(t, nt);
+      player_report(p, "out of memory, favorites not changed");
+      return -1;
+    }
+  } else {
+    return -1;
+  }
+
+  *out       = t;
+  *n         = nt;
+  *container = cont;
+  return 0;
+} /* player_fav_targets */
+
+/*
+ * player_fav_confirm_open: ask `remove N from favorites? (y/N)` (v2.2.0
+ * D7a). Takes the Player, the borrowed targets and the count of tracks the
+ * removal would drop. Moves `targets` into add_paths whether or not the
+ * prompt opens, and returns 1 to say so; the accept path frees them.
+ */
+static int
+player_fav_confirm_open(Player * p, char ** targets, size_t nt, size_t changed)
+{
+  char q[64];
+
+  player_add_paths_free(p);   /* one prompt at a time, as `t` */
+  p->add_paths  = targets;
+  p->add_n      = nt;
+  p->prompt_for = PROMPT_FOR_FAV_REMOVE;
+  snprintf(q, sizeof q, "remove %zu from favorites? (y/N)", changed);
+  if (ui_prompt_open(PROMPT_CONFIRM, q, NULL) != 0) {
+    player_report(p, "terminal too small for a prompt");
+    player_add_paths_free(p);
+  }
+  return 1;
+} /* player_fav_confirm_open */
+
+/*
+ * player_fav_apply: D7 steps 3-7 plus the D7a guard. Takes the Player, the
+ * borrowed targets and their count, whether the selection was a container
+ * and whether this is the confirmed rerun. Reads the file fresh, applies
+ * the rule and writes through player_playlist_store; nothing is ever
+ * written from the in-memory set. Returns 1 only when it opened the removal
+ * prompt and took ownership of `targets`, else 0 (the caller frees them).
+ */
+static int
+player_fav_apply(Player * p, char ** targets, size_t nt, int container, int confirmed)
+{
+  Playlist pl;
+  size_t   changed = 0;
+  size_t   written = 0;
+  size_t   expected;
+  int      dfd;
+  int      rc;
+  int      what;
+  char     head[48];
+  char     tail[40];
+  char     line[112];
+
+  memset(&pl, 0, sizeof pl);
+  dfd = playlist_dir_open(p->cfg.playlist_dir, 0);
+  if (dfd >= 0) {
+    rc = playlist_read(dfd, p->cfg.playlist_dir, FAV_PLAYLIST, &pl);
+    close(dfd);
+  } else {
+    rc = dfd;
+  }
+  if (rc < 0 && rc != -ENOENT) {   /* a missing dir or file is an empty set */
+    player_report(p, "could not read playlist %s: %s", FAV_PLAYLIST, strerror(-rc));
+    return 0;
+  }
+  if (pl.bad > 0 || pl.is_link) {
+    player_report_ro(p, FAV_PLAYLIST, pl.bad);   /* R5: file untouched */
+    playlist_free(&pl);
+    return 0;
+  }
+  what = playlist_toggle(&pl.paths, &pl.n, (const char * const *) targets, nt, &changed);
+  if (what < 0) {
+    playlist_free(&pl);
+    player_report(p, "out of memory, favorites not changed");
+    return 0;
+  }
+  if (confirmed && what != PLAYLIST_TOGGLE_REMOVED) {   /* D7a: the file moved under the prompt */
+    playlist_free(&pl);
+    player_report(p, "favorites changed, nothing removed");
+    return 0;
+  }
+  if (what == PLAYLIST_TOGGLE_REMOVED && changed > 1 && !confirmed) {
+    playlist_free(&pl);   /* never handed to the store: nothing was written */
+    return player_fav_confirm_open(p, targets, nt, changed);
+  }
+  pl.n     = playlist_dedupe(pl.paths, pl.n);
+  expected = pl.n;
+  rc = player_playlist_store(p, FAV_PLAYLIST, pl.paths, pl.n, &written);
+  /* The store consumed pl.paths: pl is not touched again (F10). */
+  if (rc < 0) {
+    player_report(p, "could not save playlist %s: %s", FAV_PLAYLIST, strerror(-rc));
+    return 0;
+  }
+
+  {
+    const char * verb = (what == PLAYLIST_TOGGLE_ADDED) ? "added" : "removed";
+    const char * prep = (what == PLAYLIST_TOGGLE_ADDED) ? "to" : "from";
+
+    if (container) {
+      snprintf(head, sizeof head, "%s %zu %s favorites", verb, changed, prep);
+    } else {
+      snprintf(head, sizeof head, "%s %s favorites", verb, prep);
+    }
+  }
+  tail[0] = '\0';
+  if (written < expected) {   /* F3: the writer skipped lines it cannot represent */
+    snprintf(tail, sizeof tail, " (%zu not written)", expected - written);
+  }
+  snprintf(line, sizeof line, "%s%s%s", head, tail,
+           (rc == PLAYLIST_UNSYNCED) ? UNSYNCED_NOTE : "");
+  player_report(p, "%s", line);
+  player_playlist_reload(p, FAV_PLAYLIST);
+  return 0;
+} /* player_fav_apply */
+
+/*
+ * player_fav_refuse_failed: `l` while the last read of favorites failed
+ * (D7 step 1, G2). Takes the Player; retries the read into a scratch buffer
+ * and reports one line, "reloaded, press l again" or the refusal with the
+ * retry's errno. This press never writes.
+ */
+static void
+player_fav_refuse_failed(Player * p)
+{
+  char scratch[96];
+
+  if (player_fav_reload(p, scratch, sizeof scratch) == 0) {
+    player_report(p, "favorites reloaded, press l again");
+  } else {
+    player_report(p, "favorites not loaded (%s), not changed", strerror(p->fav_err));
+  }
+} /* player_fav_refuse_failed */
+
+/*
+ * player_fav_toggle: `l` (v2.2.0 D7). Takes the Player, returns nothing;
+ * every outcome is a status line. Refuses before reading when the last
+ * read failed; otherwise collects the targets and applies the rule against
+ * a fresh read of the file.
+ */
+static void
+player_fav_toggle(Player * p)
+{
+  char ** targets   = NULL;
+  size_t  nt        = 0;
+  int     container = 0;
+
+  if (p->fav_load_failed) {
+    player_fav_refuse_failed(p);
+    return;
+  }
+  if (player_fav_targets(p, &targets, &nt, &container) != 0) {
+    return;
+  }
+  if (!player_fav_apply(p, targets, nt, container, 0)) {
+    player_fav_targets_free(targets, nt);
+  }
+} /* player_fav_toggle */
+
+/*
+ * player_fav_toggle_confirmed: `y` at the removal question (D7a). Takes the
+ * Player; reruns the toggle on the held targets against a fresh read. The
+ * targets stay owned by add_paths, which the caller frees.
+ */
+static void
+player_fav_toggle_confirmed(Player * p)
+{
+  if (p->fav_load_failed) {
+    player_fav_refuse_failed(p);
+    return;
+  }
+  (void) player_fav_apply(p, p->add_paths, p->add_n, 1, 1);
+} /* player_fav_toggle_confirmed */
+
+/*
  * player_playlist_delete_begin: `d` on a saved row (design IV "Delete",
  * P8). Takes the Player, returns nothing. Asks (y/N) with the stem.
  */
@@ -3870,6 +4250,7 @@ player_delete_accepted(Player * p)
   if (strcmp(p->last_added, p->prompt_name) == 0) {
     p->last_added[0] = '\0';
   }
+  player_fav_sync(p, p->prompt_name);
   player_sources_refresh(p);
   player_source_select(p, 0);
 } /* player_delete_accepted */
@@ -3898,6 +4279,10 @@ player_prompt_accepted(Player * p)
       break;
     case PROMPT_FOR_ADD_TO:
       player_playlist_add_to(p);
+      player_add_paths_free(p);
+      break;
+    case PROMPT_FOR_FAV_REMOVE:
+      player_fav_toggle_confirmed(p);
       player_add_paths_free(p);
       break;
     default:
@@ -5473,6 +5858,7 @@ shutdown_all(Player * p)
   playlist_names_free(p->pl_names, p->pl_n);
   p->pl_names = NULL;
   p->pl_n     = 0;
+  playlist_set_free(&p->fav);
   free(p->src_rows);
   p->src_rows = NULL;
   player_add_paths_free(p);
@@ -6040,8 +6426,19 @@ run_tui(void)
   /* Design P22: after the scan (so ids resolve) and before the first
      paint; the anomaly line waits for tui_init (rule: no printf under
      the TUI). */
-  char restore_msg[96];
+  char restore_msg[192];
   player_queue_restore(&p, restore_msg, sizeof restore_msg);
+
+  /* After the scan, before the first paint (v2.2.0 D5). One status line
+     carries both restore anomalies. */
+  char fav_msg[96];
+  (void) player_fav_reload(&p, fav_msg, sizeof fav_msg);
+  if (fav_msg[0] != '\0') {
+    size_t len = strlen(restore_msg);
+
+    snprintf(restore_msg + len, sizeof restore_msg - len, "%s%s",
+             (len > 0) ? "; " : "", fav_msg);
+  }
 
   /* The views' own state (design V.2, V.4; decide D21, D26). The queue
      view is valid before the first mutation; queueview_rebuild takes a
