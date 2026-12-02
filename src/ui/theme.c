@@ -77,6 +77,11 @@ const Theme g_theme_default = {
        row's background and earns its separation from the fields beside
        it with the accent foreground and bold. */
     [STYLE_MODE]           = { 0xe0af68, 0x1a1d26, TB_BOLD },
+    [STYLE_FAVORITE]       = { 0xf7768e, 0x11131a, TB_BOLD },
+    /* Never drawn as a background: the marker takes its bg from the row's
+       own slot. Set to STYLE_CURSOR's bg because test_theme_slots rejects
+       a bg of 0. */
+    [STYLE_FAVORITE_BAR]   = { 0x9d1f3f, 0xe0af68, TB_BOLD },
   }
 };
 

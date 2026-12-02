@@ -68,6 +68,9 @@ typedef enum {
   /* v2.1.0: Tab in an open playlist-name prompt shows the next saved
      name (design P28, P31). */
   ACT_PROMPT_CYCLE,
+  /* v2.2.0: `l` adds the selection (the playing track in Now playing) to
+     the favourites playlist, or removes it (design D17). */
+  ACT_FAVORITE_TOGGLE,
   ACT_COUNT
 } Action;
 

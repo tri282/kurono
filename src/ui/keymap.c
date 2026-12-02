@@ -92,6 +92,7 @@ static const Binding g_bindings_global[] = {
   { TB_KEY_CTRL_R, 0, 0, ACT_RESCAN,  0 },
 
   { 0, 'o',  0, ACT_JUMP_TO_PLAYING,  0 },
+  { 0, 'l',  0, ACT_FAVORITE_TOGGLE,  0 },
   { 0, '/',  0, ACT_SEARCH,           0 },
 
   /* views. `v` goes to Playlists and back (decide D8); the digits are
@@ -123,9 +124,10 @@ static const Binding g_bindings_global[] = {
 
 /* KEYCTX_LIST: the focused list's cursor. The arrows own navigation
    outright as of phase 12b (amendment-04-input-modes.md decision 1):
-   h/j/k/l are unbound and reserved, because a keymap that answers to j,
-   k and l but opens a window on h fails silently on the most-practised
-   motion in the set. */
+   j and k are unbound and reserved (amendment 04), because a keymap that
+   answers to j and k but opens a window on h fails silently on the
+   most-practised motion in the set. l is the favourite toggle, bound in
+   GLOBAL only (amendment 13). */
 static const Binding g_bindings_list[] = {
   { TB_KEY_ARROW_UP,    0, 0, ACT_CURSOR_UP,        0 },
   { TB_KEY_ARROW_DOWN,  0, 0, ACT_CURSOR_DOWN,      0 },
@@ -314,6 +316,7 @@ static const char * const g_action_name[] = {
   [ACT_QUEUE_TOGGLE]     = "queue_toggle",
   [ACT_FACET_TOGGLE]     = "facet_toggle",
   [ACT_PROMPT_CYCLE]     = "prompt_cycle",
+  [ACT_FAVORITE_TOGGLE]  = "favorite_toggle",
 };
 
 _Static_assert(sizeof(g_action_name) / sizeof(g_action_name[0]) == ACT_COUNT,

@@ -13,6 +13,11 @@
 
 #define TUI_MIN_W 60
 #define TUI_MIN_H 15
+
+/* Cells reserved left of every row of a list that marks favourites: the
+   glyph plus one gap (design D20). Shared by tui.c and keymap_test's
+   floor check. */
+#define LAYOUT_FAV_COL_W 2
 #define LAYOUT_MAX_COLS 3
 
 /* Append-only: ACT_VIEW_SET's arg is config-visible (design II.1). */

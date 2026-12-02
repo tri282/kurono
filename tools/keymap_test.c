@@ -192,9 +192,10 @@ static void
 test_readme_bindings(void)
 {
   struct { uint16_t key; uint32_t ch; Action want; int32_t want_arg; } cases[] = {
-    /* Navigation, on the arrows as of phase 12b. h/j/k/l are checked for
-       being unbound in test_mode_tables below, which is the half of the
-       change that can regress silently. */
+    /* Navigation, on the arrows as of phase 12b. h is help, j and k are
+       checked for being unbound in test_mode_tables below, which is the
+       half of the change that can regress silently, and l is the
+       favourite toggle. */
     { TB_KEY_ARROW_UP,    0, ACT_CURSOR_UP,   0 },
     { TB_KEY_ARROW_DOWN,  0, ACT_CURSOR_DOWN, 0 },
     { TB_KEY_ARROW_LEFT,  0, ACT_COL_LEFT,    0 },
@@ -282,15 +283,21 @@ test_mode_tables(void)
             arg == 30000,
         "shift+up must be the large forward seek");
 
-  /* The vim keys are unbound and reserved, and h is help in both the
-     mode that opens it and the mode it opens. */
-  const uint32_t gone[] = { 'j', 'k', 'l' };
+  /* j and k are unbound and reserved, l is the favourite toggle, and h
+     is help in both the mode that opens it and the mode it opens. */
+  const uint32_t gone[] = { 'j', 'k' };
   for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
     ev  = synth_event(0, gone[i], 0);
     arg = -1;
     CHECK(resolve_view(VIEW_DIRECTORIES, &ev, &arg) == ACT_NONE,
           "'%c' must be unbound in normal mode", (char) gone[i]);
   }
+
+  ev  = synth_event(0, 'l', 0);
+  arg = -1;
+  CHECK(resolve_view(VIEW_DIRECTORIES, &ev, &arg) == ACT_FAVORITE_TOGGLE &&
+            arg == 0,
+        "l must be the favourite toggle in normal mode");
 
   ev = synth_event(0, 'h', 0);
   CHECK(resolve_view(VIEW_DIRECTORIES, &ev, &arg) == ACT_HELP_TOGGLE,
@@ -488,6 +495,15 @@ test_key_names_are_named(void)
   }
 } /* test_key_names_are_named */
 
+/* Row slots a favourite marker can sit on: STYLE_FAVORITE takes its bg
+   from the first set, STYLE_FAVORITE_BAR from the second (design D22). */
+static const StyleSlot g_fav_row_slots[] = {
+  STYLE_NORMAL, STYLE_DIR, STYLE_PLAYING,
+};
+static const StyleSlot g_fav_bar_slots[] = {
+  STYLE_CURSOR, STYLE_SELECTED,
+};
+
 /*
  * test_theme_slots: every StyleSlot is populated (a slot left at
  * {0,0,0} means "terminal default on both channels", which looks
@@ -539,6 +555,17 @@ test_theme_slots(void)
           "invisible on a row drawn with it", (int) b);
   }
 
+  /* The favourite marker's foreground must differ from the background of
+     every row it is drawn on, by colour (design D23). */
+  for (size_t i = 0; i < sizeof g_fav_row_slots / sizeof g_fav_row_slots[0]; i++) {
+    CHECK(t->slot[STYLE_FAVORITE].fg != t->slot[g_fav_row_slots[i]].bg,
+          "STYLE_FAVORITE fg equals the bg of slot %d", (int) g_fav_row_slots[i]);
+  }
+  for (size_t i = 0; i < sizeof g_fav_bar_slots / sizeof g_fav_bar_slots[0]; i++) {
+    CHECK(t->slot[STYLE_FAVORITE_BAR].fg != t->slot[g_fav_bar_slots[i]].bg,
+          "STYLE_FAVORITE_BAR fg equals the bg of slot %d", (int) g_fav_bar_slots[i]);
+  }
+
   /* Reserved slots: named here so deleting one fails the build. */
   StyleSlot reserved[] = {
     STYLE_SPECTRUM_LOW, STYLE_SPECTRUM_HIGH, STYLE_SPECTRUM_PEAK,
@@ -582,6 +609,19 @@ test_theme_degrade(void)
         "normal and selected backgrounds collapsed to the same index");
   CHECK(t.slot[STYLE_NORMAL].fg != t.slot[STYLE_NORMAL].bg,
         "normal fg and bg collapsed to the same index");
+
+  /* The favourite marker must survive the cube too: a pair distinct in
+     truecolour can still collide after the degrade. */
+  for (size_t i = 0; i < sizeof g_fav_row_slots / sizeof g_fav_row_slots[0]; i++) {
+    CHECK(t.slot[STYLE_FAVORITE].fg != t.slot[g_fav_row_slots[i]].bg,
+          "degraded STYLE_FAVORITE fg equals the bg of slot %d",
+          (int) g_fav_row_slots[i]);
+  }
+  for (size_t i = 0; i < sizeof g_fav_bar_slots / sizeof g_fav_bar_slots[0]; i++) {
+    CHECK(t.slot[STYLE_FAVORITE_BAR].fg != t.slot[g_fav_bar_slots[i]].bg,
+          "degraded STYLE_FAVORITE_BAR fg equals the bg of slot %d",
+          (int) g_fav_bar_slots[i]);
+  }
 } /* test_theme_degrade */
 
 /*
@@ -869,6 +909,34 @@ test_layout_floor(void)
 } /* test_layout_floor */
 
 /*
+ * test_layout_fav_floor: every list region (ROLE_MAIN, ROLE_QUEUE) stays
+ * at least LAYOUT_FAV_COL_W + 12 cells wide at every width from the floor
+ * to 300, in every view and both facet states (design D20). Takes
+ * nothing, returns nothing.
+ */
+static void
+test_layout_fav_floor(void)
+{
+  for (int v = 0; v < (int) VIEW_COUNT; v++) {
+    for (int facet = 0; facet <= 1; facet++) {
+      for (int w = TUI_MIN_W; w <= 300; w++) {
+        TuiLayout l;
+        layout_compute((UiView) v, w, TUI_MIN_H, facet, &l);
+        for (int i = 0; i < l.nregions; i++) {
+          const Region * r = &l.region[i];
+          if (r->role != ROLE_MAIN && r->role != ROLE_QUEUE) {
+            continue;
+          }
+          CHECK(r->w >= LAYOUT_FAV_COL_W + 12,
+                "v=%d facet=%d w=%d: list region %d is %d wide, floor %d",
+                v, facet, w, i, r->w, LAYOUT_FAV_COL_W + 12);
+        }
+      }
+    }
+  }
+} /* test_layout_fav_floor */
+
+/*
  * test_layout_directories_golden: K7. Directories reproduces v1.3.1's
  * width formula at every width, and the design's spot rows.
  */
@@ -1083,7 +1151,7 @@ test_global_reach(void)
     ACT_SEEK_BACK, ACT_TOGGLE_SHUFFLE, ACT_CYCLE_REPEAT, ACT_STOP, ACT_MUTE,
     ACT_HELP_TOGGLE, ACT_MENU_TOGGLE, ACT_RETRY_DEVICE, ACT_RESCAN,
     ACT_JUMP_TO_PLAYING, ACT_SEARCH, ACT_QUEUE_TOGGLE, ACT_VIEW_NEXT,
-    ACT_VIEW_SET, ACT_QUIT,
+    ACT_VIEW_SET, ACT_QUIT, ACT_FAVORITE_TOGGLE,
   };
   size_t          n   = 0;
   const Binding * tab = keymap_table(KEYCTX_GLOBAL, &n);
@@ -1146,6 +1214,12 @@ test_view_coverage(void)
     { VIEW_DIRECTORIES, 0,                  't', ACT_PLAYLIST_ADD },
     { VIEW_NOW_PLAYING, 0,                  't', ACT_NONE      },
     { VIEW_SETTINGS,    0,                  't', ACT_NONE      },
+    /* v2.2.0: l is the favourite toggle in every view (design D17). */
+    { VIEW_LIBRARY,     0,                  'l', ACT_FAVORITE_TOGGLE },
+    { VIEW_DIRECTORIES, 0,                  'l', ACT_FAVORITE_TOGGLE },
+    { VIEW_PLAYLISTS,   0,                  'l', ACT_FAVORITE_TOGGLE },
+    { VIEW_NOW_PLAYING, 0,                  'l', ACT_FAVORITE_TOGGLE },
+    { VIEW_SETTINGS,    0,                  'l', ACT_FAVORITE_TOGGLE },
   };
   for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
     struct tb_event ev  = synth_event(cases[i].key, cases[i].ch, 0);
@@ -1154,6 +1228,16 @@ test_view_coverage(void)
     CHECK(a == cases[i].want, "view %d key=%u ch=%u gave %s, expected %s",
           cases[i].view, (unsigned) cases[i].key, (unsigned) cases[i].ch,
           action_name(a), action_name(cases[i].want));
+  }
+
+  /* A typed l stays literal text in the Library filter, help and menu:
+     the exclusive chains do not consult GLOBAL. */
+  const KeyCtx exclusive[] = { KEYCTX_FILTER, KEYCTX_HELP, KEYCTX_MENU };
+  for (size_t c = 0; c < sizeof exclusive / sizeof exclusive[0]; c++) {
+    struct tb_event ev  = synth_event(0, 'l', 0);
+    int32_t         arg = -1;
+    CHECK(resolve_ctx(exclusive[c], &ev, &arg) == ACT_NONE,
+          "context %d must leave l as literal text", (int) exclusive[c]);
   }
 
   const UiView    bare[]   = { VIEW_NOW_PLAYING, VIEW_SETTINGS };
@@ -1302,6 +1386,7 @@ main(void)
   test_layout_tiling();
   test_layout_declared();
   test_layout_floor();
+  test_layout_fav_floor();
   test_layout_directories_golden();
   test_layout_total();
   test_layout_list_top();

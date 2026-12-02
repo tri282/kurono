@@ -61,6 +61,10 @@ typedef enum {
      was. The overlays themselves need no new slot -- STYLE_POPUP was
      reserved in phase 10 and gets its first consumer here. */
   STYLE_MODE,
+  /* The favourite marker's pair; the foreground is picked by the row's
+     slot (design D22). */
+  STYLE_FAVORITE,       /* marker fg on ordinary rows */
+  STYLE_FAVORITE_BAR,   /* marker fg on the cursor and selected bars */
   STYLE_COUNT
 } StyleSlot;
 
