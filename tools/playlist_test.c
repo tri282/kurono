@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /* tools/playlist_test.c -- standalone test binary for src/playlist.c
-   (v2.1.0 design VI.1, T1-T14). Links only playlist.o and libc. Runs in
-   a mkdtemp directory under build/ that it removes itself; alarm(10)
-   turns a blocking open into a failure instead of a hang. */
+   (v2.1.0 design VI.1, T1-T14; v2.2.0 design 8.1, T16-T18). Links only
+   playlist.o and libc. Runs in a mkdtemp directory under build/ that it
+   removes itself; alarm(10) turns a blocking open into a failure instead
+   of a hang. */
 
 #define _GNU_SOURCE   /* O_PATH, for the directory-fsync check in T9 */
 
@@ -713,7 +714,246 @@ test_t14(void)
   dedupe_case(one, 0, one, 0);
 } /* test_t14 */
 
-/* main: runs T1-T15 in a scratch directory under build/ and removes it. */
+/* put_text: creates dfd/name holding the NUL-terminated text. */
+static void
+put_text(int dfd, const char * name, const char * text)
+{
+  int fd = openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+
+  if (fd < 0) {
+    perror("openat");
+    exit(1);
+  }
+  if (write(fd, text, strlen(text)) != (ssize_t) strlen(text)) {
+    perror("write");
+    exit(1);
+  }
+  close(fd);
+} /* put_text */
+
+/* set_sorted: 1 when s->paths is strictly strcmp-ascending. */
+static int
+set_sorted(const PlaylistSet * s)
+{
+  for (size_t i = 1; i < s->n; i++) {
+    if (strcmp(s->paths[i - 1], s->paths[i]) >= 0) {
+      return 0;
+    }
+  }
+  return 1;
+} /* set_sorted */
+
+/* T16: playlist_set_load ordering, membership, flags, and failure keeps the old set. */
+static void
+test_t16(void)
+{
+  static const char * const unsorted[] = {"/m/b.flac", "/m/a.flac", "/m/c.flac", "/m/a.flac"};
+  int                       dfd = sub_dir("t16");
+  int                       dfd2 = sub_dir("t16d");
+  PlaylistSet               s = {0};
+  PlaylistSet               keep = {0};
+  size_t                    skipped;
+  char **                   was;
+
+  CHECK(playlist_set_load(dfd, "/m/pl", "favorites", &s) == 0, "absent file not an empty set");
+  CHECK(s.n == 0 && !playlist_set_has(&s, "/m/a.flac"), "absent file set not empty");
+
+  CHECK(write_simple(dfd, "favorites", unsorted, 4, 0, -1, &skipped) == 0, "write unsorted");
+  CHECK(playlist_set_load(dfd, "/m/pl", "favorites", &s) == 0, "load unsorted");
+  CHECK(s.n == 3, "distinct count %zu want 3", s.n);
+  CHECK(set_sorted(&s), "set not strictly ascending");
+  CHECK(playlist_set_has(&s, "/m/a.flac") && playlist_set_has(&s, "/m/b.flac") &&
+        playlist_set_has(&s, "/m/c.flac"), "member missing");
+  CHECK(!playlist_set_has(&s, "/m/d.flac"), "non-member found");
+  CHECK(!playlist_set_has(&s, "/m/./a.flac"), "unnormalised spelling found");
+  CHECK(!playlist_set_has(NULL, "/m/a.flac"), "NULL set has a member");
+  CHECK(s.bad == 0 && s.is_link == 0, "flags on a plain file");
+
+  put_text(dfd, "bad.m3u8", "/m/x.flac\nhttp://h/y\n/m/w.flac\n");
+  CHECK(playlist_set_load(dfd, "/m/pl", "bad", &s) == 0, "load with an unusable line");
+  CHECK(s.bad > 0 && s.n == 2 && playlist_set_has(&s, "/m/x.flac") &&
+        playlist_set_has(&s, "/m/w.flac"), "bad line: bad %zu n %zu", s.bad, s.n);
+
+  CHECK(symlinkat("favorites.m3u8", dfd, "lnk.m3u8") == 0, "symlinkat");
+  CHECK(playlist_set_load(dfd, "/m/pl", "lnk", &s) == 0, "load symlink");
+  CHECK(s.is_link == 1 && s.n == 3 && playlist_set_has(&s, "/m/b.flac"), "symlinked set");
+
+  /* A failed load keeps the previous set: a directory in the file's place. */
+  CHECK(playlist_set_load(dfd, "/m/pl", "favorites", &keep) == 0, "load good set");
+  CHECK(mkdirat(dfd2, "favorites.m3u8", 0755) == 0, "mkdirat favorites.m3u8");
+  was = keep.paths;
+  CHECK(playlist_set_load(dfd2, "/m/pl", "favorites", &keep) == -EINVAL, "directory not -EINVAL");
+  CHECK(keep.paths == was && keep.n == 3 && str_eq(keep.paths[0], "/m/a.flac"),
+        "failed load changed the set");
+
+  playlist_set_free(&s);
+  playlist_set_free(&keep);
+  CHECK(s.paths == NULL && s.n == 0, "free did not zero");
+  playlist_set_free(NULL);
+  rm_children(dfd);
+  rm_children(dfd2);
+  close(dfd);
+  close(dfd2);
+} /* test_t16 */
+
+/* vec_make: owned copy of items[0..cnt) as a malloc'd array. */
+static char **
+vec_make(const char * const * items, size_t cnt)
+{
+  char ** v = malloc((cnt > 0 ? cnt : 1) * sizeof(*v));
+
+  if (v == NULL) {
+    exit(1);
+  }
+  for (size_t i = 0; i < cnt; i++) {
+    v[i] = strdup(items[i]);
+  }
+  return v;
+} /* vec_make */
+
+/* vec_free: frees v[0..n) and v. */
+static void
+vec_free(char ** v, size_t n)
+{
+  for (size_t i = 0; i < n; i++) {
+    free(v[i]);
+  }
+  free(v);
+} /* vec_free */
+
+/* vec_has: 1 when v[0..n) holds s. */
+static int
+vec_has(char ** v, size_t n, const char * s)
+{
+  for (size_t i = 0; i < n; i++) {
+    if (strcmp(v[i], s) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+} /* vec_has */
+
+/* toggle_case: runs playlist_toggle on a copy of ent; leaves *v, *n for the caller to inspect. */
+static int
+toggle_case(const char * const * ent, size_t ne, const char * const * tg, size_t nt,
+            char *** v, size_t * n, size_t * changed)
+{
+  *v = vec_make(ent, ne);
+  *n = ne;
+  return playlist_toggle(v, n, tg, nt, changed);
+} /* toggle_case */
+
+/* T17: playlist_toggle rule, counts, order, duplicates. */
+static void
+test_t17(void)
+{
+  static const char * const base[] = {"/m/a", "/m/b", "/m/c", "/m/d", "/m/e"};
+  static const char * const one_new[] = {"/m/z"};
+  static const char * const one_old[] = {"/m/b"};
+  static const char * const abc[] = {"/m/a", "/m/b", "/m/c"};
+  static const char * const mix[] = {"/m/a", "/m/b", "/m/c", "/m/p", "/m/q"};
+  static const char * const all5[] = {"/m/a", "/m/b", "/m/c", "/m/d", "/m/e"};
+  static const char * const six[] = {"/m/a", "/m/b", "/m/c", "/m/d", "/m/e", "/m/f"};
+  static const char * const new_twice[] = {"/m/z", "/m/z"};
+  static const char * const old_twice[] = {"/m/a", "/m/a"};
+  static const char * const foreign[] = {"/m/a", "/m/b", "/m/a", "/m/c"};
+  static const char * const only_a[] = {"/m/a"};
+  char **                   v;
+  size_t                    n;
+  size_t                    ch;
+  int                       rc;
+
+  rc = toggle_case(base, 5, one_new, 1, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_ADDED && ch == 1 && n == 6, "add one: rc %d ch %zu n %zu", rc, ch, n);
+  CHECK(n == 6 && str_eq(v[0], "/m/a") && str_eq(v[4], "/m/e") && str_eq(v[5], "/m/z"),
+        "add one: entries");
+  vec_free(v, n);
+
+  rc = toggle_case(base, 5, one_old, 1, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_REMOVED && ch == 1 && n == 4, "remove one: rc %d ch %zu n %zu",
+        rc, ch, n);
+  CHECK(n == 4 && str_eq(v[0], "/m/a") && str_eq(v[1], "/m/c") && str_eq(v[2], "/m/d") &&
+        str_eq(v[3], "/m/e"), "remove one: others kept in order");
+  vec_free(v, n);
+
+  rc = toggle_case(abc, 3, mix, 5, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_ADDED && ch == 2 && n == 5, "3 of 5: rc %d ch %zu n %zu", rc, ch, n);
+  for (size_t i = 0; i < 5; i++) {
+    CHECK(vec_has(v, n, mix[i]), "3 of 5: %s missing after", mix[i]);
+  }
+  vec_free(v, n);
+
+  rc = toggle_case(six, 6, all5, 5, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_REMOVED && ch == 5 && n == 1, "all 5: rc %d ch %zu n %zu", rc, ch, n);
+  CHECK(n == 1 && str_eq(v[0], "/m/f"), "all 5: non-target untouched");
+  vec_free(v, n);
+
+  rc = toggle_case(base, 5, new_twice, 2, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_ADDED && ch == 1 && n == 6, "target twice, add: rc %d ch %zu n %zu",
+        rc, ch, n);
+  vec_free(v, n);
+
+  rc = toggle_case(base, 5, old_twice, 2, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_REMOVED && ch == 1 && n == 4,
+        "target twice, remove: rc %d ch %zu n %zu", rc, ch, n);
+  vec_free(v, n);
+
+  {
+    char ** before;
+
+    v = vec_make(base, 5);
+    before = v;
+    n = 5;
+    ch = 99;
+    rc = playlist_toggle(&v, &n, NULL, 0, &ch);
+    CHECK(rc == 0 && ch == 0 && n == 5 && v == before && str_eq(v[4], "/m/e"),
+          "nt == 0: rc %d ch %zu n %zu", rc, ch, n);
+    vec_free(v, n);
+  }
+
+  /* A foreign file may list a target twice: both lines go, one target counted. */
+  rc = toggle_case(foreign, 4, only_a, 1, &v, &n, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_REMOVED && ch == 1 && n == 2, "foreign duplicate: rc %d ch %zu n %zu",
+        rc, ch, n);
+  CHECK(n == 2 && str_eq(v[0], "/m/b") && str_eq(v[1], "/m/c"), "foreign duplicate: entries");
+  vec_free(v, n);
+} /* test_t17 */
+
+/* T18: toggle, write, reload; an emptied favourites file stays on disk. */
+static void
+test_t18(void)
+{
+  static const char * const t[] = {"/m/a.flac"};
+  int                       dfd = sub_dir("t18");
+  PlaylistSet               s = {0};
+  char **                   v = NULL;
+  size_t                    n = 0;
+  size_t                    ch;
+  size_t                    skipped;
+  int                       rc;
+
+  rc = playlist_toggle(&v, &n, t, 1, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_ADDED && ch == 1 && n == 1, "empty array add: rc %d", rc);
+  CHECK(playlist_write(dfd, "/m/pl", "favorites", (const char * const *) v, n, 1, -1, 0644,
+                       &skipped) == 0, "write one favourite");
+  CHECK(playlist_set_load(dfd, "/m/pl", "favorites", &s) == 0, "load after add");
+  CHECK(s.n == 1 && playlist_set_has(&s, "/m/a.flac"), "added path not a member");
+
+  rc = playlist_toggle(&v, &n, t, 1, &ch);
+  CHECK(rc == PLAYLIST_TOGGLE_REMOVED && ch == 1 && n == 0, "remove last: rc %d n %zu", rc, n);
+  CHECK(playlist_write(dfd, "/m/pl", "favorites", (const char * const *) v, n, 1, -1, 0644,
+                       &skipped) == 0, "write empty set");
+  CHECK(playlist_exists(dfd, "favorites") == 1, "emptied file not on disk");
+  CHECK(playlist_set_load(dfd, "/m/pl", "favorites", &s) == 0, "load after remove");
+  CHECK(s.n == 0 && !playlist_set_has(&s, "/m/a.flac"), "emptied set not empty");
+
+  playlist_set_free(&s);
+  vec_free(v, n);
+  rm_children(dfd);
+  close(dfd);
+} /* test_t18 */
+
+/* main: runs T1-T18 in a scratch directory under build/ and removes it. */
 int
 main(void)
 {
@@ -746,6 +986,9 @@ main(void)
   test_t13();
   test_t14();
   test_t15();
+  test_t16();
+  test_t17();
+  test_t18();
 
   rm_children(g_root_fd);
   close(g_root_fd);

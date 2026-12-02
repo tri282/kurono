@@ -128,4 +128,45 @@ void playlist_free(Playlist * pl);
 /* playlist_names_free: frees names[0..n) and the array; NULL-safe. */
 void playlist_names_free(char ** names, size_t n);
 
+/*
+ * One loaded set: paths[] strcmp-sorted, distinct, absolute and
+ * normalised, owned. bad and is_link as playlist_read reports them.
+ */
+typedef struct {
+  char ** paths;
+  size_t  n;
+  size_t  bad;
+  int     is_link;
+} PlaylistSet;
+
+/*
+ * playlist_set_load: reads <name>.m3u8 in dfd into *s, replacing its
+ * previous contents. An absent file is an empty set and returns 0. Any
+ * other failure returns -errno and leaves *s exactly as it was.
+ */
+int playlist_set_load(int dfd, const char * dir, const char * name, PlaylistSet * s);
+
+/* playlist_set_has: 1 when the normalised path is in *s, else 0 (bsearch). */
+int playlist_set_has(const PlaylistSet * s, const char * path);
+
+/* playlist_set_free: frees *s and zeroes it; NULL-safe. */
+void playlist_set_free(PlaylistSet * s);
+
+/* playlist_toggle: result codes. */
+#define PLAYLIST_TOGGLE_ADDED   1
+#define PLAYLIST_TOGGLE_REMOVED 2
+
+/*
+ * playlist_toggle: the favourites rule over the entry array *paths[0..*n)
+ * (any order, owned by the caller). When any of targets[0..nt) is absent,
+ * appends a copy of each absent one, duplicates among targets once; when
+ * all are present, removes every entry equal to a target. Targets are
+ * borrowed and must be normalised. Returns PLAYLIST_TOGGLE_ADDED,
+ * PLAYLIST_TOGGLE_REMOVED, 0 for nt == 0, or -ENOMEM with *paths and *n
+ * unchanged; *out_changed is the number of distinct targets added or
+ * removed.
+ */
+int playlist_toggle(char *** paths, size_t * n, const char * const * targets,
+                    size_t nt, size_t * out_changed);
+
 #endif // KURONO_PLAYLIST_H

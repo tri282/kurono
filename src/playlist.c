@@ -546,6 +546,183 @@ playlist_free(Playlist * pl)
   memset(pl, 0, sizeof(*pl));
 } /* playlist_free */
 
+/*
+ * set_cmp: qsort/bsearch comparator over arrays of C-string pointers
+ * (char ** or const char **), strcmp order.
+ */
+static int
+set_cmp(const void * a, const void * b)
+{
+  return strcmp(*(const char * const *) a, *(const char * const *) b);
+} /* set_cmp */
+
+/* playlist_set_free: see include/playlist.h. */
+void
+playlist_set_free(PlaylistSet * s)
+{
+  if (s == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < s->n; i++) {
+    free(s->paths[i]);
+  }
+  free(s->paths);
+  memset(s, 0, sizeof(*s));
+} /* playlist_set_free */
+
+/*
+ * playlist_set_load: see include/playlist.h. Reads into a local Playlist
+ * and replaces *s only after the read succeeded: playlist_read zeroes its
+ * out on entry, so reading straight into s->* would lose the old set on
+ * a failure (F9).
+ */
+int
+playlist_set_load(int dfd, const char * dir, const char * name, PlaylistSet * s)
+{
+  Playlist pl;
+  size_t   w = 0;
+  int      rc = playlist_read(dfd, dir, name, &pl);
+
+  if (rc == -ENOENT) {
+    playlist_set_free(s);
+    return 0;
+  }
+  if (rc < 0) {
+    return rc;   /* playlist_read leaves pl empty; *s is untouched */
+  }
+  if (pl.n > 1) {
+    qsort(pl.paths, pl.n, sizeof(*pl.paths), set_cmp);
+  }
+  for (size_t i = 0; i < pl.n; i++) {
+    if (w > 0 && strcmp(pl.paths[w - 1], pl.paths[i]) == 0) {
+      free(pl.paths[i]);
+      continue;
+    }
+    pl.paths[w++] = pl.paths[i];
+  }
+  playlist_set_free(s);
+  s->paths = pl.paths;
+  s->n = w;
+  s->bad = pl.bad;
+  s->is_link = pl.is_link;
+  return 0;
+} /* playlist_set_load */
+
+/* playlist_set_has: see include/playlist.h. */
+int
+playlist_set_has(const PlaylistSet * s, const char * path)
+{
+  if (s == NULL || s->n == 0) {
+    return 0;
+  }
+  return bsearch(&path, s->paths, s->n, sizeof(*s->paths), set_cmp) != NULL;
+} /* playlist_set_has */
+
+/*
+ * playlist_toggle: see include/playlist.h. Works on sorted index copies of
+ * the targets (distinct) and of the entries, so the cost is
+ * O((n + nt) log (n + nt)) and not nt * n: a directory toggle at library
+ * scale passes tens of thousands of targets. Every allocation happens
+ * before the array is touched, so -ENOMEM leaves *paths and *n as they were.
+ */
+int
+playlist_toggle(char *** paths, size_t * n, const char * const * targets,
+                size_t nt, size_t * out_changed)
+{
+  const char ** tg;
+  const char ** ix;
+  char **       add = NULL;
+  char **       np;
+  size_t        nd = 0;
+  size_t        absent = 0;
+  size_t        k = 0;
+  int           rc = -ENOMEM;
+
+  *out_changed = 0;
+  if (nt == 0) {
+    return 0;
+  }
+  tg = malloc(nt * sizeof(*tg));
+  ix = malloc((*n > 0 ? *n : 1) * sizeof(*ix));
+  if (tg == NULL || ix == NULL) {
+    goto done;
+  }
+  memcpy(tg, targets, nt * sizeof(*tg));
+  qsort(tg, nt, sizeof(*tg), set_cmp);
+  for (size_t i = 0; i < nt; i++) {
+    if (nd > 0 && strcmp(tg[nd - 1], tg[i]) == 0) {
+      continue;
+    }
+    tg[nd++] = tg[i];
+  }
+  for (size_t i = 0; i < *n; i++) {
+    ix[i] = (*paths)[i];
+  }
+  if (*n > 1) {
+    qsort(ix, *n, sizeof(*ix), set_cmp);
+  }
+  for (size_t i = 0; i < nd; i++) {
+    if (*n == 0 || bsearch(&tg[i], ix, *n, sizeof(*ix), set_cmp) == NULL) {
+      absent++;
+    }
+  }
+
+  if (absent > 0) {
+    if (absent > SIZE_MAX / sizeof(*np) - *n) {
+      goto done;
+    }
+    add = malloc(absent * sizeof(*add));
+    if (add == NULL) {
+      goto done;
+    }
+    for (size_t i = 0; i < nd; i++) {
+      if (*n == 0 || bsearch(&tg[i], ix, *n, sizeof(*ix), set_cmp) == NULL) {
+        add[k] = strdup(tg[i]);
+        if (add[k] == NULL) {
+          goto done;
+        }
+        k++;
+      }
+    }
+    np = realloc(*paths, (*n + absent) * sizeof(*np));
+    if (np == NULL) {
+      goto done;
+    }
+    memcpy(np + *n, add, absent * sizeof(*add));
+    *paths = np;
+    *n += absent;
+    *out_changed = absent;
+    k = 0;   /* ownership moved into *paths */
+    rc = PLAYLIST_TOGGLE_ADDED;
+    goto done;
+  }
+
+  {
+    size_t w = 0;
+
+    for (size_t i = 0; i < *n; i++) {
+      const char * e = (*paths)[i];
+
+      if (bsearch(&e, tg, nd, sizeof(*tg), set_cmp) != NULL) {
+        free((*paths)[i]);
+        continue;
+      }
+      (*paths)[w++] = (*paths)[i];
+    }
+    *n = w;
+    *out_changed = nd;
+    rc = PLAYLIST_TOGGLE_REMOVED;
+  }
+done:
+  for (size_t i = 0; i < k; i++) {
+    free(add[i]);
+  }
+  free(add);
+  free(tg);
+  free(ix);
+  return rc;
+} /* playlist_toggle */
+
 /* playlist_names_free: see include/playlist.h. */
 void
 playlist_names_free(char ** names, size_t n)
