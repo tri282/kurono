@@ -87,7 +87,7 @@ typedef enum {
 /*
  * KeyCtx: one binding table each (design III.2). A view resolves a key
  * through a chain of contexts; HELP, MENU and FILTER are exclusive and
- * replace the chain. Append-only: v2.3.0's config file names these as
+ * replace the chain. Append-only: v2.4.0's config file names these as
  * sections ([global], [list], ...).
  */
 typedef enum {

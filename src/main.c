@@ -4884,7 +4884,7 @@ player_view_settings_build(Player * p)
   rows[n++].name = strdup(buf);
   snprintf(buf, sizeof buf, "%-13s %s", "theme", "default");
   rows[n++].name = strdup(buf);
-  rows[n++].name = strdup("read-only; a configuration file arrives in v2.3.0");
+  rows[n++].name = strdup("read-only; a configuration file arrives in v2.4.0");
 
   for (size_t i = 0; i < n; i++) {
     if (rows[i].name == NULL) {

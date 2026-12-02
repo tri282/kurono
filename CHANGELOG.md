@@ -245,7 +245,7 @@ through those.
   unread.
 - The queue is not visible while browsing; `v` switches to the Playlists view
   and back.
-- Settings is read-only until v2.3.0.
+- Settings is read-only until v2.4.0.
 - Holding a single-step cursor key at the end of a list runs off the end and
   continues from the other side, because nothing distinguishes a held key from
   repeated presses. Page keys clamp and can be used to stop at an end.
