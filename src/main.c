@@ -400,6 +400,11 @@ static const int g_ladder_backoff_ms[] = { 250, 500, 1000, 2000, 4000 };
    everywhere except the two reload hooks. */
 #define FAV_PLAYLIST "favorites"
 
+/* Rows per region that get a favourite flag (v2.2.0 D4).
+   ceiling: rows past 512 in one region draw unmarked; upgrade is a heap
+   buffer sized to the region. */
+#define FAV_WIN_MAX 512
+
 /*
  * DeviceState: T1's own view of the device, distinct from EngineState.
  * DESIGN.md IV.8 names a DEVICE_LOST engine state, but T1 storing it
@@ -634,6 +639,13 @@ typedef struct {
   PlaylistSet fav;
   int         fav_load_failed;   /* last read failed other than ENOENT */
   int         fav_err;           /* its errno, for the refusal line */
+
+  /* Row flags for the visible window of the MAIN and QUEUE lists, indexed
+     by absolute row (fav_*_first + k); filled by player_fav_marks (D4). */
+  unsigned char fav_main[FAV_WIN_MAX];
+  unsigned char fav_queue[FAV_WIN_MAX];
+  size_t        fav_main_first, fav_main_n;
+  size_t        fav_queue_first, fav_queue_n;
 
   /* The library index. Opened at startup step 3 and closed at teardown
      step 7, so it outlives every other subsystem that might query it. */
@@ -5407,6 +5419,9 @@ library_fill(Player * p, TuiModel * m)
   ml->n      = browser_count(lm);
   ml->cursor = browser_cursor(lm);
   ml->scroll = browser_scroll(lm);
+  ml->fav       = p->fav_main;
+  ml->fav_first = p->fav_main_first;
+  ml->fav_n     = p->fav_main_n;
 
   /* Filtered means the text has a token: a whitespace-only filter lists
      everything, uncapped (design IV.6). */
@@ -5462,6 +5477,9 @@ player_fill_lists(Player * p, TuiModel * m)
       ml->cursor = browser_cursor(b);
       ml->scroll = browser_scroll(b);
       ml->empty  = "(empty)";
+      ml->fav       = p->fav_main;
+      ml->fav_first = p->fav_main_first;
+      ml->fav_n     = p->fav_main_n;
 
       TuiList * il = &m->list[ROLE_INFO];
       il->rows   = browser_preview_rows(b);
@@ -5496,6 +5514,9 @@ player_fill_lists(Player * p, TuiModel * m)
       }
       ql->playing = (p->src_cursor == 0) ? player_queue_playing_index(p) : -1;
       ql->empty   = (p->src_cursor == 0) ? "(queue empty)" : "(empty)";   /* G8 */
+      ql->fav       = p->fav_queue;
+      ql->fav_first = p->fav_queue_first;
+      ql->fav_n     = p->fav_queue_n;
 
       TuiList * il = &m->list[ROLE_INFO];
       il->rows   = p->info_rows;
@@ -5584,6 +5605,133 @@ player_fill_model(Player * p, TuiModel * out)
 } /* player_fill_model */
 
 /*
+ * player_fav_main_flag: 1 when the track behind a MAIN row is in the
+ * favourites set. Takes the Player, the view's source and the row;
+ * returns 0 for a directory row, a missing index or an unresolvable row.
+ * A library id is looked up and its indexed path normalised (R7); a key
+ * that is no library id is taken as a path.
+ */
+static unsigned char
+player_fav_main_flag(const Player * p, const BrowserSource * src,
+                     const BrowserRow * row)
+{
+  unsigned char flag = 0;
+  int64_t       id;
+  char *        norm;
+
+  if (row->is_dir) {
+    return 0;
+  }
+  id = browser_library_track_id(src, row->key);
+  if (id > 0) {
+    DbTrackRow t;
+
+    if (p->db == NULL) {
+      return 0;
+    }
+    memset(&t, 0, sizeof t);
+    if (db_query_track_by_id(p->db, id, &t) == 1 && t.path != NULL) {
+      norm = playlist_path_normalize(t.path);
+      flag = (norm != NULL && playlist_set_has(&p->fav, norm));
+      free(norm);
+    }
+    db_track_row_free_fields(&t);
+    return flag;
+  }
+  norm = playlist_path_normalize(row->key);
+  flag = (norm != NULL && playlist_set_has(&p->fav, norm));
+  free(norm);
+  return flag;
+} /* player_fav_main_flag */
+
+/*
+ * player_fav_marks: fill the favourite flag windows for the rows on
+ * screen (v2.2.0 D15, D16). Takes the Player, returns nothing. Only the
+ * current view's regions that carry the marker are evaluated (G6):
+ * Library and Directories MAIN, Playlists QUEUE; the other window gets
+ * n = 0. Not in player_fill_model: the scan-progress repaint shares it
+ * and must not query under the scan's write transaction.
+ * ceiling: one primary-key query per visible MAIN row on every repaint,
+ * including the 30 Hz ones while playing; upgrade is memoising the last
+ * window keyed on (rows pointer, first, n, a set generation counter
+ * bumped by player_fav_reload).
+ */
+static void
+player_fav_marks(Player * p)
+{
+  const Region * r;
+
+  p->fav_main_n  = 0;
+  p->fav_queue_n = 0;
+
+  if ((ui_view() == VIEW_LIBRARY || ui_view() == VIEW_DIRECTORIES) && p->db != NULL) {
+    Browser * b = (ui_view() == VIEW_LIBRARY) ? p->lib_main
+                                              : p->brv[BROWSER_SRC_DIRECTORY];
+
+    r = layout_find(tui_layout(), ROLE_MAIN);
+    if (b != NULL && r != NULL) {
+      const BrowserSource * src   = player_view_src(p);
+      const BrowserRow *    rows  = browser_rows(b);
+      size_t                first = browser_scroll(b);
+      size_t                count = browser_count(b);
+      int                   vis   = r->h - layout_list_top(ui_view(), ROLE_MAIN);
+      size_t                n     = 0;
+
+      if (vis > 0 && first < count) {
+        n = count - first;
+        if (n > (size_t) vis) {
+          n = (size_t) vis;
+        }
+        if (n > FAV_WIN_MAX) {
+          n = FAV_WIN_MAX;
+        }
+      }
+      for (size_t k = 0; k < n; k++) {
+        p->fav_main[k] = player_fav_main_flag(p, src, &rows[first + k]);
+      }
+      p->fav_main_first = first;
+      p->fav_main_n     = n;
+    }
+  }
+
+  if (ui_view() == VIEW_PLAYLISTS) {
+    const Queue * shown = player_shown_queue(p);
+    size_t        qn    = queueview_count();
+    size_t        cur   = queueview_cursor();
+
+    r = layout_find(tui_layout(), ROLE_QUEUE);
+    if (shown != NULL && r != NULL && qn > 0) {
+      int    vis   = r->h - layout_list_top(VIEW_PLAYLISTS, ROLE_QUEUE);
+      size_t n     = 0;
+      size_t first;
+
+      if (cur >= qn) {
+        cur = qn - 1;
+      }
+      first = list_scroll_for(cur, qn, vis);
+      if (vis > 0 && first < qn) {
+        n = qn - first;
+        if (n > (size_t) vis) {
+          n = (size_t) vis;
+        }
+        if (n > FAV_WIN_MAX) {
+          n = FAV_WIN_MAX;
+        }
+      }
+      for (size_t k = 0; k < n; k++) {
+        const QueueEntry * e    = queue_at(shown, first + k);
+        char *             norm = (e != NULL) ? playlist_path_normalize(e->path) : NULL;
+
+        p->fav_queue[k] = (norm != NULL && playlist_set_has(&p->fav, norm));
+        free(norm);
+      }
+      p->fav_queue_first = first;
+      p->fav_queue_n     = n;
+    }
+  }
+} /* player_fav_marks */
+
+/*
  * player_repaint: fill a TuiModel from the Player and hand it to the one
  * tb_present in the program. Called once at the bottom of a loop
  * iteration and only when something marked the screen dirty. Takes the
@@ -5608,6 +5756,7 @@ player_repaint(Player * p)
   }
   browser_refresh_derived(player_role_browser(p, ROLE_MAIN));
   player_view_details(p);
+  player_fav_marks(p);
   player_fill_model(p, &m);
   tui_draw(&m);
 } /* player_repaint */

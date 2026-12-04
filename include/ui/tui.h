@@ -22,15 +22,20 @@
 /*
  * TuiList: one region's rows (design II.5). `scroll` is used as given
  * for MAIN, FACET and INFO; tui.c centres PARENT, QUEUE and SOURCES on
- * the cursor itself. A cursor >= n marks no row.
+ * the cursor itself. A cursor >= n marks no row. `fav*` is filled by
+ * main.c and read only by the draw code; tui.c calls neither the
+ * favourites set nor the database.
  */
 typedef struct {
-  const BrowserRow * rows;
-  size_t             n, cursor, scroll;
-  int                playing;  /* row overdrawn in STYLE_PLAYING, -1 for none */
-  const char *       empty;    /* drawn dim when n == 0; may be NULL */
-  int                capped;   /* MAIN filter hit DB_MATCH_CAP: `200+` (design IV.5) */
-  int                centre;   /* centre each row (Now playing) */
+  const BrowserRow *    rows;
+  size_t                n, cursor, scroll;
+  int                   playing;    /* row overdrawn in STYLE_PLAYING, -1 for none */
+  const char *          empty;      /* drawn dim when n == 0; may be NULL */
+  int                   capped;     /* MAIN filter hit DB_MATCH_CAP: `200+` (design IV.5) */
+  int                   centre;     /* centre each row (Now playing) */
+  int                   fav_col;    /* reserve LAYOUT_FAV_COL_W cells left of every row */
+  const unsigned char * fav;        /* fav[k] != 0: row fav_first + k is a favourite */
+  size_t                fav_first, fav_n;
 } TuiList;
 
 /*
