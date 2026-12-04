@@ -5411,6 +5411,7 @@ library_fill(Player * p, TuiModel * m)
 
   m->library_empty = p->library_empty;
   TuiList * ml = &m->list[ROLE_MAIN];
+  ml->fav_col = 1;
   ml->empty = "(unavailable)";
   if (lm == NULL) {
     return;
@@ -5477,6 +5478,7 @@ player_fill_lists(Player * p, TuiModel * m)
       ml->cursor = browser_cursor(b);
       ml->scroll = browser_scroll(b);
       ml->empty  = "(empty)";
+      ml->fav_col   = 1;
       ml->fav       = p->fav_main;
       ml->fav_first = p->fav_main_first;
       ml->fav_n     = p->fav_main_n;
@@ -5514,6 +5516,7 @@ player_fill_lists(Player * p, TuiModel * m)
       }
       ql->playing = (p->src_cursor == 0) ? player_queue_playing_index(p) : -1;
       ql->empty   = (p->src_cursor == 0) ? "(queue empty)" : "(empty)";   /* G8 */
+      ql->fav_col   = 1;
       ql->fav       = p->fav_queue;
       ql->fav_first = p->fav_queue_first;
       ql->fav_n     = p->fav_queue_n;

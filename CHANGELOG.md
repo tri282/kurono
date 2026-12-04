@@ -11,12 +11,18 @@ Notable changes to `kurono`. Format based on
 - Favourites. `l` adds the selected track to favourites or removes it; on an
   album, artist or directory it adds the tracks not yet in favourites, or
   removes them all when every one is, after asking when that is more than one
-  track. In Now playing it acts on the playing track. Favourites are the
+  track. In Now playing it acts on the playing track. Favourite tracks show
+  `♥` in the Library, Directories and Playlists track lists. Favourites are the
   playlist `favorites` (`favorites.m3u8` in `KURONO_PLAYLIST_DIR`), and play
   and edit like any playlist. If you followed the v2.1.0 advice and keep a
   playlist called `Favorites`, rename `Favorites.m3u8` to `favorites.m3u8`; on
   a case-insensitive playlist directory (an SD card or portable player) the
   two names are already the same file.
+
+### Changed
+
+- Track lists in Library, Directories and Playlists start two columns in, to
+  keep room for the favourite marker.
 
 ## [2.1.0] — 2026-11-05
 
@@ -282,6 +288,7 @@ through those.
   changes; shuffle and repeat are not restored.
 - Favourites edited outside kurono show only after kurono next changes
   favourites, or after a restart.
+- The `♥` marker has no ASCII fallback until the v2.4.0 config file.
 
 [Unreleased]: https://gitlab.com/tri282/kurono/-/compare/v2.1.0...main
 [2.1.0]: https://gitlab.com/tri282/kurono/-/compare/v2.0.0...v2.1.0

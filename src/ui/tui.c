@@ -392,18 +392,66 @@ draw_header(const TuiModel * m)
             (m->now_playing != NULL) ? STYLE_PLAYING : STYLE_HEADER, what);
 } /* draw_header */
 
+/* U+2665, never U+2764 (emoji presentation). East Asian Width A like the
+   `…` `│` `─` already drawn; the reserved gap cell absorbs a second cell
+   under a CJK LC_CTYPE (D24). */
+#define FAV_GLYPH 0x2665
+
+/*
+ * row_slot: the slot a list row is drawn with (D22). Takes the row index,
+ * the list's cursor, whether the region draws a cursor bar, whether it
+ * only marks the cursor row, the base slot (STYLE_COUNT: per is_dir),
+ * the row's is_dir and whether it is the playing row. Returns the slot.
+ * Shared by draw_list and the marker pass so the two cannot disagree.
+ */
+static StyleSlot
+row_slot(size_t idx, size_t cursor, int is_active, int mark_only,
+         StyleSlot base, int is_dir, int playing)
+{
+  if (is_active && idx == cursor) {
+    return STYLE_CURSOR;
+  }
+  if (mark_only && idx == cursor) {
+    return STYLE_SELECTED;
+  }
+  if (playing) {
+    return STYLE_PLAYING;
+  }
+  if (base != STYLE_COUNT) {
+    return base;
+  }
+  return is_dir ? STYLE_DIR : STYLE_NORMAL;
+} /* row_slot */
+
+/* fav_fg_slot: the marker's fg slot for a row drawn with `s`; the bar
+   variant on the cursor and selected bars (C2), else STYLE_FAVORITE. */
+static StyleSlot
+fav_fg_slot(StyleSlot s)
+{
+  return (s == STYLE_CURSOR || s == STYLE_SELECTED) ? STYLE_FAVORITE_BAR
+                                                    : STYLE_FAVORITE;
+} /* fav_fg_slot */
+
+/* draw_glyph: one cell, fg from one slot and bg from another. The two
+   accessor calls are the whole of "no literal colour" for the marker. */
+static void
+draw_glyph(int x, int y, uint32_t cp, StyleSlot fg_slot, StyleSlot bg_slot)
+{
+  tb_set_cell(x, y, cp, style_fg(&g_theme, fg_slot), style_bg(&g_theme, bg_slot));
+} /* draw_glyph */
+
 /*
  * draw_list: draw one region's rows below its reserved top rows. Takes
  * the region, the reserved row count, the row array and its length, the
  * cursor index, the scroll offset, whether the region draws a cursor bar,
  * whether it only marks the cursor row, the base slot (STYLE_COUNT means
- * "decide per row from is_dir") and whether rows are centred. Returns
- * nothing.
+ * "decide per row from is_dir"), whether rows are centred and the cells
+ * reserved left of every row. Returns nothing.
  */
 static void
 draw_list(const Region * reg, int top, const BrowserRow * rows, size_t n,
           size_t cursor, size_t scroll, int is_active, int mark_only,
-          StyleSlot base, int centre)
+          StyleSlot base, int centre, int col)
 {
   for (int r = 0; r < reg->h - top; r++) {
     size_t idx = scroll + (size_t) r;
@@ -413,18 +461,8 @@ draw_list(const Region * reg, int top, const BrowserRow * rows, size_t n,
 
     const BrowserRow * br = &rows[idx];
 
-    StyleSlot slot;
-    if (is_active && idx == cursor) {
-      slot = STYLE_CURSOR;
-    } else if (mark_only && idx == cursor) {
-      slot = STYLE_SELECTED;
-    } else if (base != STYLE_COUNT) {
-      slot = base;
-    } else if (br->is_dir) {
-      slot = STYLE_DIR;
-    } else {
-      slot = STYLE_NORMAL;
-    }
+    StyleSlot slot = row_slot(idx, cursor, is_active, mark_only, base,
+                              br->is_dir, 0);
 
     /* The cursor row reads as a bar across the whole region, not just
        under its text, or a short name leaves the selection looking
@@ -436,9 +474,10 @@ draw_list(const Region * reg, int top, const BrowserRow * rows, size_t n,
     int off = 0;
     if (centre) {
       int tw = text_width(br->name);
-      off = (tw < reg->w) ? (reg->w - tw) / 2 : 0;
+      off = (tw < reg->w - col) ? (reg->w - col - tw) / 2 : 0;
     }
-    draw_text(reg->x + off, reg->y + top + r, reg->w - off, slot, br->name);
+    draw_text(reg->x + col + off, reg->y + top + r, reg->w - col - off, slot,
+              br->name);
   }
 } /* draw_list */
 
@@ -495,8 +534,10 @@ draw_region(const Region * reg, const TuiList * l)
                      ? list_scroll_for(l->cursor, l->n, rows)
                      : l->scroll;
 
+  int col = (l->fav_col && reg->w > LAYOUT_FAV_COL_W) ? LAYOUT_FAV_COL_W : 0;
+
   draw_list(reg, top, l->rows, l->n, l->cursor, scroll, focused, mark,
-            g_role_style[reg->role].base, l->centre);
+            g_role_style[reg->role].base, l->centre, col);
 
   /* The playing row, marked after the list rather than through it:
      draw_list decides a row's slot from the cursor and one base style,
@@ -505,8 +546,27 @@ draw_region(const Region * reg, const TuiList * l)
   if (l->playing >= 0 && (size_t) l->playing != l->cursor) {
     size_t pi = (size_t) l->playing;
     if (pi >= scroll && pi < scroll + (size_t) rows && pi < l->n) {
-      draw_text(reg->x, reg->y + top + (int) (pi - scroll), reg->w,
-                STYLE_PLAYING, l->rows[pi].name);
+      draw_text(reg->x + col, reg->y + top + (int) (pi - scroll),
+                reg->w - col, STYLE_PLAYING, l->rows[pi].name);
+    }
+  }
+
+  /* The favourite marker, last so the playing pass cannot cover it. */
+  if (col > 0 && l->fav != NULL) {
+    for (size_t k = 0; k < l->fav_n; k++) {
+      size_t idx = l->fav_first + k;
+
+      if (l->fav[k] == 0 || idx < scroll || idx >= scroll + (size_t) rows
+          || idx >= l->n) {
+        continue;
+      }
+      int       playing = (l->playing >= 0 && idx == (size_t) l->playing
+                           && idx != l->cursor);
+      StyleSlot s = row_slot(idx, l->cursor, focused, mark,
+                             g_role_style[reg->role].base,
+                             l->rows[idx].is_dir, playing);
+      draw_glyph(reg->x, reg->y + top + (int) (idx - scroll), FAV_GLYPH,
+                 fav_fg_slot(s), s);
     }
   }
 } /* draw_region */
