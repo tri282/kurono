@@ -198,6 +198,8 @@ There are five views, on `1` to `5`: Library, Directories, Playlists, Now playin
 
 The Playlists view lists `Queue` first, then every `.m3u8` in the playlist directory; `←`/`→` move between that column and the track list. The queue is editable while playback continues, and is saved on exit to `$XDG_STATE_HOME/kurono/queue.m3u8` and restored, stopped, at the next start. A saved playlist is a sorted set: kept in Library order without duplicates, rewritten as soon as you change it.
 
+**Favorites** are an ordinary playlist named `favorites` (`favorites.m3u8` in `KURONO_PLAYLIST_DIR`). The first `l` creates it; from then on it is listed directly under `Queue` in the Playlists view, and it plays and edits like any other playlist. A track in it shows `♥` in the Library, Directories and Playlists track lists, which keep a two-column margin for the marker whether or not anything is marked. The marker has no ASCII fallback yet. `kurono` reads the file at startup and again after each change it makes to `favorites`, so an edit made in another program shows after your next favorites change or a restart. If you kept favorites in a playlist called `Favorites` under v2.1.0, rename `Favorites.m3u8` to `favorites.m3u8`; on a case-insensitive playlist directory (an SD card or portable player) the two names are already the same file, though it is then listed in its sorted place rather than under `Queue`.
+
 ### Keybindings
 
 Arrows navigate, letters act. Every key resolves through a table to a named action, which is what will make them remappable from a config file without touching the input path.
@@ -211,6 +213,7 @@ Arrows navigate, letters act. Every key resolves through a table to a named acti
 | `enter` | Play the selection now (in Playlists, play the entry; on a saved playlist, replace the queue and play it, or start at the track) |
 | `a` | Add the selection to the queue (on an album heading, the tracks listed under it; in Playlists, a playlist or one of its tracks) |
 | `t` | Add the selection to a playlist (Library, Directories, Playlists): the prompt offers the last one used, `tab` cycles the names, a new name creates one |
+| `l` | Add or remove the selection from favorites (Library, Directories, Playlists): on an album, artist, directory or playlist, all its tracks, asking `(y/N)` first when that removes more than one. In Now playing and Settings, the playing track |
 | `w` | Save the queue as a playlist (Playlists); an existing name asks `(y/N)` first |
 | `f` | Show / hide the artist column (Library) |
 | `d` / `C` | Remove from the queue or a saved playlist; on a playlist, delete it after `(y/N)` / clear the queue (Playlists) |
@@ -239,7 +242,7 @@ Arrows navigate, letters act. Every key resolves through a table to a named acti
 
 `d` `C` `K` `J` `w` act only in the Playlists view, where the entry they act on is visible.
 
-`h` `j` `k` `l` are **not** navigation keys. Navigation lives on the arrows so that `h` can open help, a keymap that answered to `j`, `k` and `l` but opened a window on `h` would fail silently on the most-practised motion of the four.
+`h` `j` `k` are **not** navigation keys. Navigation lives on the arrows so that `h` can open help, a keymap that answered to `j` and `k` but opened a window on `h` would fail silently on the most-practised motion of the three. `l` is not a motion here either: it toggles favorites.
 
 ![The help overlay, generated from the binding tables rather than hand-written.](./assets/help.png)
 
@@ -397,4 +400,4 @@ build.
 
 ## Status
 
-v2.0.0 reorganised the screen into the five views above; v2.1.0 adds saved playlists (`m3u8`) and keeps the queue across restarts. **v2 continues** with cover art, a spectrum visualiser, a config file, an EQ, and moving the scan to the background.
+v2.0.0 reorganised the screen into the five views above; v2.1.0 adds saved playlists (`m3u8`) and keeps the queue across restarts; v2.2.0 adds favorites, marked with `♥` and toggled with `l`. **v2 continues** with cover art, a spectrum visualiser, a config file, an EQ, and moving the scan to the background.
