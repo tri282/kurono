@@ -4120,7 +4120,7 @@ player_fav_apply(Player * p, char ** targets, size_t nt, int container, int conf
   int      what;
   char     head[48];
   char     tail[40];
-  char     line[112];
+  char     line[sizeof head + sizeof tail + sizeof UNSYNCED_NOTE];
 
   memset(&pl, 0, sizeof pl);
   dfd = playlist_dir_open(p->cfg.playlist_dir, 0);
