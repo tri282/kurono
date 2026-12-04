@@ -4,7 +4,7 @@ Notable changes to `kurono`. Format based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.2.0] — 2026-12-04
 
 ### Added
 
@@ -293,7 +293,8 @@ through those.
 - On a case-insensitive playlist directory a playlist named `Favorites` is the
   favourites file but is listed in its sorted place, not under `Queue`.
 
-[Unreleased]: https://gitlab.com/tri282/kurono/-/compare/v2.1.0...main
+[Unreleased]: https://gitlab.com/tri282/kurono/-/compare/v2.2.0...main
+[2.2.0]: https://gitlab.com/tri282/kurono/-/compare/v2.1.0...v2.2.0
 [2.1.0]: https://gitlab.com/tri282/kurono/-/compare/v2.0.0...v2.1.0
 [2.0.0]: https://gitlab.com/tri282/kurono/-/compare/v1.3.1...v2.0.0
 [1.3.1]: https://gitlab.com/tri282/kurono/-/compare/v1.3.0...v1.3.1
