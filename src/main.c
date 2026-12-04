@@ -3115,6 +3115,28 @@ source_name_cmp(const void * a, const void * b)
 } /* source_name_cmp */
 
 /*
+ * player_fav_pin: move the playlist named exactly FAV_PLAYLIST to index 0
+ * of the sorted stems (D25). Takes the array and its count; returns
+ * nothing. Byte-exact, so a `Favorites.m3u8` on any filesystem sorts
+ * normally; absent, nothing moves.
+ */
+static void
+player_fav_pin(char ** names, size_t n)
+{
+  size_t i = 0;
+
+  while (i < n && strcmp(names[i], FAV_PLAYLIST) != 0) {
+    i++;
+  }
+  if (i > 0 && i < n) {
+    char * pinned = names[i];
+
+    memmove(names + 1, names, i * sizeof *names);
+    names[0] = pinned;
+  }
+} /* player_fav_pin */
+
+/*
  * player_sources_refresh: re-list the playlist directory (design II.9).
  * Takes the Player, returns nothing. A missing or unreadable directory
  * lists nothing and reports nothing (the first-run state). The selection
@@ -3139,6 +3161,7 @@ player_sources_refresh(Player * p)
   if (n > 1) {
     qsort(names, n, sizeof *names, source_name_cmp);
   }
+  player_fav_pin(names, n);
   playlist_names_free(p->pl_names, p->pl_n);
   p->pl_names = names;
   p->pl_n     = n;

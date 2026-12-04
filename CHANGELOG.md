@@ -13,11 +13,12 @@ Notable changes to `kurono`. Format based on
   removes them all when every one is, after asking when that is more than one
   track. In Now playing it acts on the playing track. Favourite tracks show
   `♥` in the Library, Directories and Playlists track lists. Favourites are the
-  playlist `favorites` (`favorites.m3u8` in `KURONO_PLAYLIST_DIR`), and play
-  and edit like any playlist. If you followed the v2.1.0 advice and keep a
-  playlist called `Favorites`, rename `Favorites.m3u8` to `favorites.m3u8`; on
-  a case-insensitive playlist directory (an SD card or portable player) the
-  two names are already the same file.
+  playlist `favorites` (`favorites.m3u8` in `KURONO_PLAYLIST_DIR`), listed
+  under `Queue` once it exists, and play and edit like any playlist. If you
+  followed the v2.1.0 advice and keep a playlist called `Favorites`, rename
+  `Favorites.m3u8` to `favorites.m3u8`; on a case-insensitive playlist
+  directory (an SD card or portable player) the two names are already the
+  same file.
 
 ### Changed
 
@@ -289,6 +290,8 @@ through those.
 - Favourites edited outside kurono show only after kurono next changes
   favourites, or after a restart.
 - The `♥` marker has no ASCII fallback until the v2.4.0 config file.
+- On a case-insensitive playlist directory a playlist named `Favorites` is the
+  favourites file but is listed in its sorted place, not under `Queue`.
 
 [Unreleased]: https://gitlab.com/tri282/kurono/-/compare/v2.1.0...main
 [2.1.0]: https://gitlab.com/tri282/kurono/-/compare/v2.0.0...v2.1.0
